@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruku &amp; Sajdah Coach</title>
+<style>
+  :root { --ink:#10312F; --teal:#17695F; --gold:#D9A441; --bg:#F3F7F6; --card:#FFFFFF; --text:#2B3A38; --ok:#1B8F4D; --bad:#C0392B; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Calibri, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--ink); color:#fff; padding:18px 24px; }
+  header h1 { margin:0; font-family: Cambria, Georgia, serif; font-size:28px; }
+  header p { margin:4px 0 0; color:#CFE3DF; font-size:15px; }
+  main { max-width:1100px; margin:0 auto; padding:20px; display:grid; grid-template-columns: 1fr 320px; gap:20px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .stage { position:relative; background:#000; border-radius:14px; overflow:hidden; min-height:260px; }
+  .stage video, .stage canvas { display:block; width:100%; height:auto; }
+  .stage canvas { position:absolute; inset:0; height:100%; }
+  .badge { position:absolute; left:14px; top:14px; padding:10px 18px; border-radius:12px; font-weight:700; font-size:22px; color:#fff; background:#555; }
+  .badge.ok { background:var(--ok); } .badge.bad { background:var(--bad); }
+  .msg { position:absolute; left:14px; right:14px; bottom:14px; padding:12px 16px; border-radius:12px; background:rgba(16,49,47,.88); color:#fff; font-size:24px; font-weight:600; text-align:center; min-height:52px; }
+  .placeholder[hidden] { display:none; }
+  .placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#CFE3DF; font-size:20px; text-align:center; padding:20px; }
+  .panel { background:var(--card); border-radius:14px; padding:18px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .panel h2 { margin:0 0 10px; font-family: Cambria, Georgia, serif; font-size:20px; color:var(--ink); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  button, .filebtn { font:inherit; font-weight:600; padding:10px 14px; border-radius:10px; border:2px solid var(--teal); background:#fff; color:var(--teal); cursor:pointer; }
+  button.primary { background:var(--teal); color:#fff; }
+  button.active { background:var(--gold); border-color:var(--gold); color:var(--ink); }
+  button:disabled { opacity:.5; cursor:default; }
+  .filebtn input { display:none; }
+  table { width:100%; border-collapse:collapse; font-size:16px; }
+  td { padding:5px 0; border-bottom:1px solid #E2ECEA; } td:last-child { text-align:right; font-variant-numeric: tabular-nums; font-weight:600; }
+  label.chk { display:flex; align-items:center; gap:8px; margin:8px 0; font-size:16px; }
+  .small { font-size:14px; color:#5D6E6B; margin-top:12px; line-height:1.4; }
+  #status { font-size:14px; color:#5D6E6B; margin-top:8px; min-height:20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ruku &amp; Sajdah Coach</h1>
+  <p>Real-time prayer posture feedback from a webcam. Runs in your browser; the video never leaves your computer.</p>
+</header>
+<main>
+  <section>
+    <div class="stage" id="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="canvas"></canvas>
+      <div class="badge" id="badge" hidden>…</div>
+      <div class="msg" id="msg" hidden></div>
+      <div class="placeholder" id="placeholder">Press “Start camera” or “Open video”. Place the camera at the side, about hip height and 2 metres away, with your full body in view.</div>
+    </div>
+    <p id="status">Loading pose model…</p>
+  </section>
+  <aside class="panel">
+    <h2>Controls</h2>
+    <div class="row">
+      <button id="btnRuku" class="active">Ruku (R)</button>
+      <button id="btnSajdah">Sajdah (S)</button>
+    </div>
+    <div class="row">
+      <button id="btnCam" class="primary" disabled>Start camera</button>
+      <label class="filebtn">Open video<input id="file" type="file" accept="video/*"></label>
+      <button id="btnStop" disabled>Stop</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="voice" checked> Voice feedback</label>
+    <h2 style="margin-top:16px">Measurements</h2>
+    <table>
+      <tr><td>Back inclination (°)</td><td id="m_back">–</td></tr>
+      <tr><td>Knee angle (°)</td><td id="m_knee">–</td></tr>
+      <tr><td>Elbow angle (°)</td><td id="m_elbow">–</td></tr>
+      <tr><td>Hip height ratio</td><td id="m_hip">–</td></tr>
+      <tr><td>Frame rate</td><td id="m_fps">–</td></tr>
+    </table>
+    <p class="small">Rule-based mode, the same rules as the Python program. Ruku is flagged if back &gt; 24°, knee &lt; 145° or elbow &lt; 150°. Sajdah is flagged if hip height ratio &lt; 0.37. Learning aid only, not a religious ruling.</p>
+  </aside>
+</main>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver, DrawingUtils } from "./vendor/vision_bundle.mjs";
+import { getFeatures, check } from "./logic.js";
+
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
+const badge = $("badge"), msg = $("msg"), statusEl = $("status"), placeholder = $("placeholder");
+const btnCam = $("btnCam"), btnStop = $("btnStop"), fileIn = $("file");
+let landmarker = null, pose = "ruku", running = false, stream = null, objectUrl = null;
+const history = []; let lastSpoken = 0, lastTs = -1, frames = 0, fpsT = performance.now();
+
+function setPose(p) {
+  pose = p; history.length = 0;
+  $("btnRuku").classList.toggle("active", p === "ruku");
+  $("btnSajdah").classList.toggle("active", p === "sajdah");
+}
+$("btnRuku").onclick = () => setPose("ruku");
+$("btnSajdah").onclick = () => setPose("sajdah");
+addEventListener("keydown", e => { if (e.key === "r" || e.key === "R") setPose("ruku"); if (e.key === "s" || e.key === "S") setPose("sajdah"); });
+
+async function exists(url) { try { const r = await fetch(url, { method: "HEAD" }); return r.ok; } catch { return false; } }
+
+async function init() {
+  try {
+    const fileset = await FilesetResolver.forVisionTasks("./vendor/wasm");
+    const local = "./pose_landmarker_full.task";
+    const remote = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+    const modelPath = (await exists(local)) ? local : remote;
+    const make = delegate => PoseLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: modelPath, delegate },
+      runningMode: "VIDEO", numPoses: 1,
+      minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+    try { landmarker = await make("GPU"); } catch { landmarker = await make("CPU"); }
+    statusEl.textContent = "Model ready (" + (modelPath === local ? "local file" : "downloaded") + "). Start the camera or open a video.";
+    btnCam.disabled = false;
+  } catch (e) {
+    console.error(e);
+    statusEl.textContent = "Could not load the pose model. Check the internet connection, or put pose_landmarker_full.task next to index.html. (" + (e.message || e) + ")";
+  }
+}
+
+function stopAll() {
+  running = false;
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.pause(); video.srcObject = null; video.removeAttribute("src");
+  if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  badge.hidden = true; msg.hidden = true; placeholder.hidden = false; btnStop.disabled = true;
+  speechSynthesis.cancel();
+}
+
+async function begin() {
+  placeholder.hidden = true; btnStop.disabled = false; history.length = 0; lastTs = -1;
+  await video.play();
+  statusEl.textContent = "Running. Stand at the side, full body in view. Keys: R = Ruku, S = Sajdah.";
+  running = true; requestAnimationFrame(loop);
+}
+
+btnCam.onclick = async () => {
+  stopAll();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+    video.srcObject = stream; video.loop = false;
+    await new Promise(r => video.onloadedmetadata = r);
+    await begin();
+  } catch (e) { statusEl.textContent = "Camera not available: " + (e.message || e); }
+};
+
+fileIn.onchange = async () => {
+  const f = fileIn.files[0]; if (!f) return;
+  stopAll();
+  objectUrl = URL.createObjectURL(f); video.src = objectUrl; video.loop = true;
+  await new Promise(r => video.onloadedmetadata = r);
+  await begin(); fileIn.value = "";
+};
+btnStop.onclick = stopAll;
+
+function speak(text) {
+  if (!$("voice").checked || !("speechSynthesis" in window)) return;
+  const now = performance.now();
+  if (now - lastSpoken < 4000) return;
+  lastSpoken = now;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}
+
+function loop() {
+  if (!running) return;
+  if (video.readyState >= 2 && video.currentTime !== lastTs) {
+    lastTs = video.currentTime;
+    if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; }
+    const res = landmarker.detectForVideo(video, performance.now());
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const lm = res.landmarks && res.landmarks[0];
+    if (lm) {
+      const du = new DrawingUtils(ctx);
+      du.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, { color: "#FFFFFF", lineWidth: 3 });
+      du.drawLandmarks(lm, { color: "#FF3B30", radius: 3 });
+      const f = getFeatures(lm);
+      $("m_back").textContent = f.back_incl.toFixed(0);
+      $("m_knee").textContent = f.knee.toFixed(0);
+      $("m_elbow").textContent = f.elbow.toFixed(0);
+      $("m_hip").textContent = f.hip_h.toFixed(2);
+      history.push(check(pose, f)); if (history.length > 10) history.shift();
+      const bad = history.filter(e => e.length).length;
+      const incorrect = bad > history.length / 2;
+      badge.hidden = false; msg.hidden = false;
+      badge.className = "badge " + (incorrect ? "bad" : "ok");
+      badge.textContent = (pose === "ruku" ? "Ruku: " : "Sajdah: ") + (incorrect ? "incorrect" : "correct");
+      if (incorrect) {
+        const count = {}; history.forEach(e => e.forEach(m => count[m] = (count[m] || 0) + 1));
+        const top = Object.entries(count).sort((a, b) => b[1] - a[1])[0][0];
+        msg.textContent = top; speak(top);
+      } else msg.textContent = "Good posture";
+    } else {
+      badge.hidden = true; msg.hidden = false; msg.textContent = "No person found: step back so your full body is in view";
+    }
+    frames++; const t = performance.now();
+    if (t - fpsT > 1000) { $("m_fps").textContent = (frames * 1000 / (t - fpsT)).toFixed(0); frames = 0; fpsT = t; }
+  }
+  requestAnimationFrame(loop);
+}
+init();
+</script>
+</body>
+</html>
